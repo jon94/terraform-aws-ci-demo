@@ -1,0 +1,129 @@
+name: Terraform AWS VM Provision
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "Provisioning scenario to execute against AWS"
+        required: true
+        default: "approved-vm"
+        type: choice
+        options:
+          - approved-vm
+          - deny-gpu-instance
+          - deny-region
+          - deny-unencrypted-ebs
+  pull_request:
+    paths:
+      - "infra/**"
+      - ".github/workflows/terraform-vm-provision.yml"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  terraform-vm-provision:
+    name: Terraform Plan & Apply (${{ github.event.inputs.scenario || 'pr-plan' }})
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/ec2-vm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve scenario parameters
+        id: scenario
+        shell: bash
+        run: |
+          SCENARIO="${{ github.event.inputs.scenario || 'approved-vm' }}"
+          case "$SCENARIO" in
+            approved-vm)
+              AWS_REGION="ap-southeast-1"
+              INSTANCE_TYPE="t3.micro"
+              EBS_ENCRYPTED="true"
+              VM_NAME="enterprise-app-vm"
+              ;;
+            deny-gpu-instance)
+              AWS_REGION="ap-southeast-1"
+              INSTANCE_TYPE="p3.2xlarge"
+              EBS_ENCRYPTED="true"
+              VM_NAME="enterprise-gpu-denied"
+              ;;
+            deny-region)
+              AWS_REGION="us-east-1"
+              INSTANCE_TYPE="t3.micro"
+              EBS_ENCRYPTED="true"
+              VM_NAME="enterprise-region-denied"
+              ;;
+            deny-unencrypted-ebs)
+              AWS_REGION="ap-southeast-1"
+              INSTANCE_TYPE="t3.micro"
+              EBS_ENCRYPTED="false"
+              VM_NAME="enterprise-unencrypted-denied"
+              ;;
+            *)
+              echo "Unsupported scenario: $SCENARIO"
+              exit 1
+              ;;
+          esac
+
+          echo "scenario=$SCENARIO" >> "$GITHUB_OUTPUT"
+          echo "aws_region=$AWS_REGION" >> "$GITHUB_OUTPUT"
+          echo "instance_type=$INSTANCE_TYPE" >> "$GITHUB_OUTPUT"
+          echo "ebs_encrypted=$EBS_ENCRYPTED" >> "$GITHUB_OUTPUT"
+          echo "vm_name=$VM_NAME" >> "$GITHUB_OUTPUT"
+
+          echo "=== CI-to-CloudTrail Correlation Metadata ==="
+          echo "scenario=$SCENARIO"
+          echo "github_run_id=${{ github.run_id }}"
+          echo "role_session_name=gha-run-${{ github.run_id }}"
+          echo "aws_region=$AWS_REGION"
+          echo "instance_type=$INSTANCE_TYPE"
+          echo "ebs_encrypted=$EBS_ENCRYPTED"
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ steps.scenario.outputs.aws_region }}
+          role-session-name: gha-run-${{ github.run_id }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -diff
+
+      - name: Terraform Init
+        run: terraform init -input=false -no-color
+
+      - name: Terraform Validate
+        run: terraform validate -no-color
+
+      - name: Terraform Plan
+        run: |
+          terraform plan -input=false -no-color -out=tfplan \
+            -var="aws_region=${{ steps.scenario.outputs.aws_region }}" \
+            -var="instance_type=${{ steps.scenario.outputs.instance_type }}" \
+            -var="ebs_encrypted=${{ steps.scenario.outputs.ebs_encrypted }}" \
+            -var="vm_name=${{ steps.scenario.outputs.vm_name }}" \
+            -var="github_run_id=${{ github.run_id }}"
+
+      - name: Terraform Apply
+        if: github.event_name == 'workflow_dispatch'
+        run: terraform apply -input=false -no-color -auto-approve tfplan
+
+      - name: Terraform Destroy Cleanup (approved-vm only)
+        if: always() && github.event_name == 'workflow_dispatch' && steps.scenario.outputs.scenario == 'approved-vm'
+        run: |
+          terraform destroy -input=false -no-color -auto-approve \
+            -var="aws_region=${{ steps.scenario.outputs.aws_region }}" \
+            -var="instance_type=${{ steps.scenario.outputs.instance_type }}" \
+            -var="ebs_encrypted=${{ steps.scenario.outputs.ebs_encrypted }}" \
+            -var="vm_name=${{ steps.scenario.outputs.vm_name }}" \
+            -var="github_run_id=${{ github.run_id }}"
