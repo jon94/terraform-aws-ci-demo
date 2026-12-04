@@ -7,6 +7,7 @@ set -euo pipefail
 
 AWS_PROFILE="${AWS_PROFILE:-ese-sandbox}"
 GITHUB_REPO="${GITHUB_REPO:-jon94/terraform-aws-ci-demo}"
+GITHUB_REPO_IMMUTABLE_SUB="${GITHUB_REPO_IMMUTABLE_SUB:-repo:jon94@40360784/terraform-aws-ci-demo@1483144255:*}"
 ROLE_NAME="${ROLE_NAME:-GitHubActions-Terraform-Demo-Role}"
 OIDC_URL="https://token.actions.githubusercontent.com"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,7 +62,10 @@ cat << JSON > "${TRUST_DOC}"
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
         },
         "StringLike": {
-          "token.actions.githubusercontent.com:sub": "repo:${GITHUB_REPO}:*"
+          "token.actions.githubusercontent.com:sub": [
+            "repo:${GITHUB_REPO}:*",
+            "${GITHUB_REPO_IMMUTABLE_SUB}"
+          ]
         }
       }
     }

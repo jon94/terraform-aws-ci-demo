@@ -117,11 +117,12 @@ jobs:
             -var="github_run_id=${{ github.run_id }}"
 
       - name: Terraform Apply
+        id: apply
         if: github.event_name == 'workflow_dispatch'
         run: terraform apply -input=false -no-color -auto-approve tfplan
 
       - name: Terraform Destroy Cleanup (approved-vm only)
-        if: always() && github.event_name == 'workflow_dispatch' && steps.scenario.outputs.scenario == 'approved-vm'
+        if: always() && github.event_name == 'workflow_dispatch' && steps.scenario.outputs.scenario == 'approved-vm' && steps.apply.outcome != 'skipped'
         run: |
           terraform destroy -input=false -no-color -auto-approve \
             -var="aws_region=${{ steps.scenario.outputs.aws_region }}" \
