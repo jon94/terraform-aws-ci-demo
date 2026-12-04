@@ -114,11 +114,42 @@ cat << JSON > "${ALLOW_DOC}"
       "Resource": "*"
     },
     {
-      "Sid": "TerraformEC2LaunchAndCreateTags",
+      "Sid": "TerraformEC2Launch",
       "Effect": "Allow",
       "Action": [
-        "ec2:RunInstances",
+        "ec2:RunInstances"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "TerraformEC2CreateTagsOnLaunch",
+      "Effect": "Allow",
+      "Action": [
         "ec2:CreateTags"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "RunInstances"
+        }
+      }
+    },
+    {
+      "Sid": "CloudFormationScopedDemoStacks",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:CreateStack",
+        "cloudformation:DeleteStack",
+        "cloudformation:DescribeStacks",
+        "cloudformation:DescribeStackEvents"
+      ],
+      "Resource": "arn:aws:cloudformation:*:${ACCOUNT_ID}:stack/demo-cfn-vm-*/*"
+    },
+    {
+      "Sid": "CloudFormationValidateTemplate",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:ValidateTemplate"
       ],
       "Resource": "*"
     },

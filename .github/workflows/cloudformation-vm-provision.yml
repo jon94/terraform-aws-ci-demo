@@ -1,0 +1,158 @@
+name: CloudFormation AWS VM Provision
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "CloudFormation provisioning scenario to execute against AWS"
+        required: true
+        default: "deny-gpu-instance"
+        type: choice
+        options:
+          - deny-gpu-instance
+          - approved-vm
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  cloudformation-vm-provision:
+    name: CloudFormation Deploy (${{ github.event.inputs.scenario || 'deny-gpu-instance' }})
+    runs-on: ubuntu-latest
+    env:
+      EXTRA_TAGS_JSON: ${{ secrets.TF_EXTRA_TAGS_JSON || '{}' }}
+      STACK_NAME: demo-cfn-vm-${{ github.run_id }}
+      CORRELATION_TOKEN: gha-run-${{ github.run_id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve scenario parameters
+        id: scenario
+        shell: bash
+        run: |
+          SCENARIO="${{ github.event.inputs.scenario || 'deny-gpu-instance' }}"
+          case "$SCENARIO" in
+            approved-vm)
+              AWS_REGION="ap-southeast-1"
+              INSTANCE_TYPE="t3.micro"
+              EBS_ENCRYPTED="true"
+              VM_NAME="enterprise-cfn-vm"
+              ;;
+            deny-gpu-instance)
+              AWS_REGION="ap-southeast-1"
+              INSTANCE_TYPE="p4d.24xlarge"
+              EBS_ENCRYPTED="true"
+              VM_NAME="enterprise-cfn-gpu-denied"
+              ;;
+            *)
+              echo "Unsupported scenario: $SCENARIO"
+              exit 1
+              ;;
+          esac
+
+          echo "scenario=$SCENARIO" >> "$GITHUB_OUTPUT"
+          echo "aws_region=$AWS_REGION" >> "$GITHUB_OUTPUT"
+          echo "instance_type=$INSTANCE_TYPE" >> "$GITHUB_OUTPUT"
+          echo "ebs_encrypted=$EBS_ENCRYPTED" >> "$GITHUB_OUTPUT"
+          echo "vm_name=$VM_NAME" >> "$GITHUB_OUTPUT"
+
+          echo "=== CI-to-CloudFormation Correlation Metadata ==="
+          echo "scenario=$SCENARIO"
+          echo "github_run_id=${{ github.run_id }}"
+          echo "role_session_name=gha-run-${{ github.run_id }}"
+          echo "client_request_token=gha-run-${{ github.run_id }}"
+          echo "stack_name=${STACK_NAME}"
+          echo "aws_region=$AWS_REGION"
+          echo "instance_type=$INSTANCE_TYPE"
+          echo "ebs_encrypted=$EBS_ENCRYPTED"
+
+      - name: Configure AWS credentials via GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ steps.scenario.outputs.aws_region }}
+          role-session-name: gha-run-${{ github.run_id }}
+
+      - name: Validate CloudFormation template
+        run: aws cloudformation validate-template --template-body file://cloudformation/ec2-vm.yaml
+
+      - name: Resolve Amazon Linux 2023 AMI and default subnet
+        id: lookup
+        shell: bash
+        run: |
+          AMI_ID="$(aws ec2 describe-images \
+            --owners amazon \
+            --filters "Name=name,Values=al2023-ami-2023*-x86_64" "Name=virtualization-type,Values=hvm" "Name=architecture,Values=x86_64" \
+            --query "sort_by(Images, &CreationDate)[-1].ImageId" --output text)"
+          SUBNET_ID="$(aws ec2 describe-subnets \
+            --filters "Name=default-for-az,Values=true" \
+            --query "Subnets[0].SubnetId" --output text)"
+          echo "ami_id=${AMI_ID}" >> "$GITHUB_OUTPUT"
+          echo "subnet_id=${SUBNET_ID}" >> "$GITHUB_OUTPUT"
+          echo "Resolved AMI=${AMI_ID} Subnet=${SUBNET_ID}"
+
+      - name: Create CloudFormation stack
+        id: create_stack
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAGS_FILE="$(mktemp)"
+          python3 - "$TAGS_FILE" <<'PY'
+          import json, os, sys
+          extra = json.loads(os.environ.get("EXTRA_TAGS_JSON") or "{}")
+          tags = [
+              {"Key": "Repository", "Value": "jon94/terraform-aws-ci-demo"},
+              {"Key": "GitHubRunId", "Value": os.environ["GITHUB_RUN_ID"]},
+              {"Key": "ManagedBy", "Value": "cloudformation"},
+          ]
+          for k, v in extra.items():
+              tags.append({"Key": str(k), "Value": str(v)})
+          with open(sys.argv[1], "w") as f:
+              json.dump(tags, f)
+          PY
+
+          echo "Creating stack ${STACK_NAME} with client-request-token=${CORRELATION_TOKEN}"
+          aws cloudformation create-stack \
+            --stack-name "${STACK_NAME}" \
+            --template-body file://cloudformation/ec2-vm.yaml \
+            --client-request-token "${CORRELATION_TOKEN}" \
+            --tags "file://${TAGS_FILE}" \
+            --parameters \
+              "ParameterKey=InstanceType,ParameterValue=${{ steps.scenario.outputs.instance_type }}" \
+              "ParameterKey=EbsEncrypted,ParameterValue=${{ steps.scenario.outputs.ebs_encrypted }}" \
+              "ParameterKey=GitHubRunId,ParameterValue=${{ github.run_id }}" \
+              "ParameterKey=VmName,ParameterValue=${{ steps.scenario.outputs.vm_name }}" \
+              "ParameterKey=AmiId,ParameterValue=${{ steps.lookup.outputs.ami_id }}" \
+              "ParameterKey=SubnetId,ParameterValue=${{ steps.lookup.outputs.subnet_id }}"
+
+          set +e
+          aws cloudformation wait stack-create-complete --stack-name "${STACK_NAME}"
+          WAIT_RC=$?
+          set -e
+
+          echo "=== CloudFormation Stack Events (${STACK_NAME}) ==="
+          aws cloudformation describe-stack-events \
+            --stack-name "${STACK_NAME}" \
+            --query "StackEvents[].{Time:Timestamp,LogicalId:LogicalResourceId,Status:ResourceStatus,Reason:ResourceStatusReason,Token:ClientRequestToken}" \
+            --output table
+
+          if [ "$WAIT_RC" -ne 0 ]; then
+            echo "::error::CloudFormation stack ${STACK_NAME} failed to create (token=${CORRELATION_TOKEN})"
+            exit "$WAIT_RC"
+          fi
+
+      - name: Cleanup CloudFormation stack
+        if: always()
+        shell: bash
+        run: |
+          if aws cloudformation describe-stacks --stack-name "${STACK_NAME}" >/dev/null 2>&1; then
+            echo "Deleting stack ${STACK_NAME}..."
+            aws cloudformation delete-stack \
+              --stack-name "${STACK_NAME}" \
+              --client-request-token "${CORRELATION_TOKEN}-cleanup"
+            aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+            echo "Stack ${STACK_NAME} deleted cleanly."
+          fi

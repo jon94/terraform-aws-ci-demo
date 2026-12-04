@@ -1,0 +1,60 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  EC2 VM provisioning template for GitHub Actions CloudFormation-to-Datadog
+  policy denial correlation demo.
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    Description: EC2 instance type to launch (guardrail allows t3.micro/small/medium and m6i.large)
+  EbsEncrypted:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: Whether the root EBS volume is encrypted
+  GitHubRunId:
+    Type: String
+    Description: GitHub Actions run ID used for correlation tagging
+  VmName:
+    Type: String
+    Default: enterprise-cfn-vm
+    Description: Logical name prefix for the EC2 instance
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Description: Amazon Linux 2023 AMI ID in the target region
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Target VPC subnet ID
+
+Conditions:
+  EncryptRootVolume: !Equals [!Ref EbsEncrypted, "true"]
+
+Resources:
+  AppVm:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref SubnetId
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            DeleteOnTermination: true
+            Encrypted: !If [EncryptRootVolume, true, false]
+      Tags:
+        - Key: Name
+          Value: !Sub "${VmName}-${GitHubRunId}"
+        - Key: Repository
+          Value: jon94/terraform-aws-ci-demo
+        - Key: GitHubRunId
+          Value: !Ref GitHubRunId
+        - Key: ManagedBy
+          Value: cloudformation
+
+Outputs:
+  InstanceId:
+    Description: Provisioned EC2 instance ID
+    Value: !Ref AppVm
