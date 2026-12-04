@@ -13,11 +13,14 @@ provider "aws" {
   region = var.aws_region
 
   default_tags {
-    tags = {
-      ManagedBy   = "terraform"
-      Repository  = "jon94/terraform-aws-ci-demo"
-      Environment = var.environment
-      GitHubRunId = var.github_run_id
-    }
+    tags = merge(
+      {
+        ManagedBy   = "terraform"
+        Repository  = "jon94/terraform-aws-ci-demo"
+        Environment = var.environment
+        GitHubRunId = var.github_run_id
+      },
+      var.extra_tags,
+    )
   }
 }

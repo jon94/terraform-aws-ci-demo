@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Idempotent setup for GitHub Actions OIDC -> AWS IAM role + explicit-deny guardrails.
-# Usage: AWS_PROFILE=ese-sandbox ./aws-setup/setup_aws_oidc_role.sh
+# Usage:
+#   AWS_PROFILE=ese-sandbox TS_CREATOR="you@company.com" TS_TEAM="platform" ./aws-setup/setup_aws_oidc_role.sh
 
 AWS_PROFILE="${AWS_PROFILE:-ese-sandbox}"
 GITHUB_REPO="${GITHUB_REPO:-jon94/terraform-aws-ci-demo}"
@@ -13,6 +14,14 @@ POLICIES_DIR="${SCRIPT_DIR}/policies"
 
 export AWS_PROFILE
 export AWS_PAGER=""
+
+TAG_ARGS=()
+if [[ -n "${TS_CREATOR:-}" ]]; then
+  TAG_ARGS+=("Key=ts_creator,Value=${TS_CREATOR}")
+fi
+if [[ -n "${TS_TEAM:-}" ]]; then
+  TAG_ARGS+=("Key=ts_team,Value=${TS_TEAM}")
+fi
 
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 echo "Authenticated to AWS account: ${ACCOUNT_ID} (profile: ${AWS_PROFILE})"
@@ -26,6 +35,9 @@ else
     --url "${OIDC_URL}" \
     --client-id-list "sts.amazonaws.com" \
     --thumbprint-list "6938fd4d98bab03faadb97b34396831e3780aea1" "1c58a3a8518e8759bf075b76b750d4f2df264fcd" >/dev/null
+  if [[ ${#TAG_ARGS[@]} -gt 0 ]]; then
+    aws iam tag-open-id-connect-provider --open-id-connect-provider-arn "${OIDC_ARN}" --tags "${TAG_ARGS[@]}" >/dev/null
+  fi
   echo "Created OIDC provider: ${OIDC_ARN}"
 fi
 
@@ -68,6 +80,11 @@ else
     --role-name "${ROLE_NAME}" \
     --assume-role-policy-document "file://${TRUST_DOC}" \
     --description "Scoped GitHub Actions OIDC role for Terraform EC2 policy-denial correlation demo" >/dev/null
+fi
+
+if [[ ${#TAG_ARGS[@]} -gt 0 ]]; then
+  echo "Applying compliance tags to ${ROLE_NAME}..."
+  aws iam tag-role --role-name "${ROLE_NAME}" --tags "${TAG_ARGS[@]}" >/dev/null
 fi
 
 cat << 'JSON' > "${ALLOW_DOC}"

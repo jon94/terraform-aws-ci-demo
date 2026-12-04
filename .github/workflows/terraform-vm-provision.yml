@@ -29,6 +29,8 @@ jobs:
     defaults:
       run:
         working-directory: infra/ec2-vm
+    env:
+      TF_VAR_extra_tags: ${{ secrets.TF_EXTRA_TAGS_JSON || '{}' }}
 
     steps:
       - name: Checkout repository

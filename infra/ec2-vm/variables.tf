@@ -33,3 +33,9 @@ variable "github_run_id" {
   type        = string
   default     = "local"
 }
+
+variable "extra_tags" {
+  description = "Optional additional tags merged onto all provisioned AWS resources."
+  type        = map(string)
+  default     = {}
+}
