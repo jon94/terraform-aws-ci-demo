@@ -13,10 +13,7 @@ on:
           - deny-gpu-instance
           - deny-region
           - deny-unencrypted-ebs
-  pull_request:
-    paths:
-      - "infra/**"
-      - ".github/workflows/terraform-vm-provision.yml"
+  # Restricted to workflow_dispatch on main to match the main-only OIDC IAM trust policy.
 
 permissions:
   id-token: write

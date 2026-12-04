@@ -7,7 +7,8 @@ set -euo pipefail
 
 AWS_PROFILE="${AWS_PROFILE:-ese-sandbox}"
 GITHUB_REPO="${GITHUB_REPO:-jon94/terraform-aws-ci-demo}"
-GITHUB_REPO_IMMUTABLE_SUB="${GITHUB_REPO_IMMUTABLE_SUB:-repo:jon94@40360784/terraform-aws-ci-demo@1483144255:*}"
+GITHUB_BRANCH_REF="${GITHUB_BRANCH_REF:-refs/heads/main}"
+GITHUB_REPO_IMMUTABLE_SUB="${GITHUB_REPO_IMMUTABLE_SUB:-repo:jon94@40360784/terraform-aws-ci-demo@1483144255:ref:refs/heads/main}"
 ROLE_NAME="${ROLE_NAME:-GitHubActions-Terraform-Demo-Role}"
 OIDC_URL="https://token.actions.githubusercontent.com"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -51,7 +52,7 @@ cat << JSON > "${TRUST_DOC}"
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "GitHubActionsOIDCTrust",
+      "Sid": "GitHubActionsOIDCTrustMainOnly",
       "Effect": "Allow",
       "Principal": {
         "Federated": "${OIDC_ARN}"
@@ -59,11 +60,9 @@ cat << JSON > "${TRUST_DOC}"
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
         "StringEquals": {
-          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com"
-        },
-        "StringLike": {
+          "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
           "token.actions.githubusercontent.com:sub": [
-            "repo:${GITHUB_REPO}:*",
+            "repo:${GITHUB_REPO}:ref:${GITHUB_BRANCH_REF}",
             "${GITHUB_REPO_IMMUTABLE_SUB}"
           ]
         }
@@ -91,7 +90,7 @@ if [[ ${#TAG_ARGS[@]} -gt 0 ]]; then
   aws iam tag-role --role-name "${ROLE_NAME}" --tags "${TAG_ARGS[@]}" >/dev/null
 fi
 
-cat << 'JSON' > "${ALLOW_DOC}"
+cat << JSON > "${ALLOW_DOC}"
 {
   "Version": "2012-10-17",
   "Statement": [
@@ -115,16 +114,29 @@ cat << 'JSON' > "${ALLOW_DOC}"
       "Resource": "*"
     },
     {
-      "Sid": "TerraformEC2ProvisionAndCleanup",
+      "Sid": "TerraformEC2LaunchAndCreateTags",
       "Effect": "Allow",
       "Action": [
         "ec2:RunInstances",
-        "ec2:TerminateInstances",
-        "ec2:CreateTags",
-        "ec2:DeleteTags",
-        "ec2:ModifyInstanceMetadataOptions"
+        "ec2:CreateTags"
       ],
       "Resource": "*"
+    },
+    {
+      "Sid": "TerraformEC2ScopedMutations",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:DeleteTags",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:StopInstances"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Repository": "${GITHUB_REPO}"
+        }
+      }
     }
   ]
 }
